@@ -163,14 +163,16 @@ def run_local(
             }
             if failed_work:
                 raise RuntimeError(f"local run has failed work: {failed_work}")
-            if store.get_run_state()["desired_state"] != "running":
-                if all(process.poll() is not None for process in processes):
-                    return stats
-            elif all(process.poll() is not None for process in processes):
+            running = store.get_run_state()["desired_state"] == "running"
+            exit_codes = [process.poll() for process in processes]
+            all_exited = None not in exit_codes
+            if running and all_exited:
                 raise RuntimeError("All workers exited before the run completed")
-            failed = [process.returncode for process in processes if process.poll() not in (None, 0)]
+            failed = [code for code in exit_codes if code not in (None, 0)]
             if failed:
                 raise RuntimeError(f"local worker exited unsuccessfully: {failed}")
+            if all_exited:
+                return stats
             time.sleep(poll_sec)
         raise TimeoutError(f"local run did not complete within {timeout_sec:.1f}s")
     finally:

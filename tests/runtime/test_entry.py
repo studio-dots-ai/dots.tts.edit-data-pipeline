@@ -71,3 +71,35 @@ def test_local_runner_completion_and_failure_cleanup(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="All workers exited"):
         local_runner.run_local(run_config_path="run.yaml")
     assert events == ["terminate", "close"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_local_runner_stopped_worker_exit(tmp_path, monkeypatch, exit_code):
+    import subprocess
+    import sys
+    from unittest.mock import Mock
+
+    from speech_edit.runtime import local_runner
+
+    monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
+    config = {"artifact_dir": str(tmp_path), "pipeline": "example",
+              "run_dir": str(tmp_path), "run_id": "example"}
+    store = Mock()
+    store.get_run_state.side_effect = [{"desired_state": "running"}, {"desired_state": "stopped"}]
+    store.completion_stats.return_value = {"run_complete": 0, "queue_dead": 0}
+    terminate = Mock()
+    monkeypatch.setattr(local_runner, "load_run_config", lambda path: config)
+    monkeypatch.setattr(local_runner, "QueueStore", lambda **kwargs: store)
+    monkeypatch.setattr(local_runner, "build_local_worker_specs", lambda cfg: [object()])
+    monkeypatch.setattr(local_runner, "_terminate", terminate)
+
+    with subprocess.Popen([sys.executable, "-c", f"raise SystemExit({exit_code})"]) as worker:
+        assert worker.wait(timeout=10) == exit_code
+        monkeypatch.setattr(local_runner, "_launch_worker", lambda **kwargs: worker)
+        if exit_code:
+            with pytest.raises(RuntimeError, match=r"local worker exited unsuccessfully: \[1\]"):
+                local_runner.run_local(run_config_path="run.yaml")
+        else:
+            assert local_runner.run_local(run_config_path="run.yaml") == store.completion_stats.return_value
+        terminate.assert_called_once_with([worker])
+        store.close.assert_called_once_with()
